@@ -13,6 +13,7 @@ import AmbientBackdrop from './AmbientBackdrop'
 import BusinessLocation from './BusinessLocation'
 
 function pageLabel(itemLabel: string): string {
+  if (['property', 'properties', 'apartment', 'apartments'].includes(itemLabel.trim().toLowerCase())) return 'Properties'
   if (itemLabel === 'Service') return 'Services'
   if (itemLabel === 'Product') return 'Products'
   if (itemLabel === 'Room / Package') return 'Rooms'
@@ -41,14 +42,15 @@ export default function StorefrontLayout({
   const location = useLocation()
   const [mobileOpen, setMobileOpen] = useState(false)
   const base = storefrontPath(routeSlug ?? business.slug, '', window.location.hostname)
+  const isPropertyBusiness = ['property', 'properties', 'apartment', 'apartments'].includes(itemLabel.trim().toLowerCase())
 
   const anchor = (section: string) => section === 'home' ? (base || '/') : `${base}#${section}`
   const navItems = [
     { href: anchor('home'), section: 'home', label: 'Home' },
     { href: anchor('menu'), section: 'menu', label: pageLabel(itemLabel) },
-    ...(entitlements.bookings ? [{ href: anchor('book'), section: 'book', label: bookLabel(itemLabel) }] : []),
-    { href: anchor('about'), section: 'about', label: 'About' },
-    ...(business.galleryUrls.length > 0 ? [{ href: anchor('gallery'), section: 'gallery', label: 'Gallery' }] : []),
+    ...(!isPropertyBusiness && entitlements.bookings ? [{ href: anchor('book'), section: 'book', label: bookLabel(itemLabel) }] : []),
+    ...(!isPropertyBusiness || business.aboutContent || business.description ? [{ href: anchor('about'), section: 'about', label: 'About' }] : []),
+    ...(!isPropertyBusiness && business.galleryUrls.length > 0 ? [{ href: anchor('gallery'), section: 'gallery', label: 'Gallery' }] : []),
     { href: anchor('contact'), section: 'contact', label: 'Contact' },
   ]
   const logoUrl = safeImageUrl(business.logoUrl)

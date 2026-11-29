@@ -51,10 +51,26 @@ export interface Translation {
   description: string
 }
 
+export interface PropertyListingDetails {
+  transaction: 'sale' | 'rent'
+  propertyType?: string
+  bedrooms?: number
+  bathrooms?: number
+  areaSqm?: number
+  floor?: string
+  furnished?: 'furnished' | 'semi-furnished' | 'unfurnished'
+  rentPeriod?: 'month' | 'week' | 'day'
+  neighborhood?: string
+  amenities?: string[]
+  gallery?: string[]
+}
+
 export interface ItemTranslations {
   en?: Translation
   am?: Translation
   or?: Translation
+  /** Structured real-estate details; stored in the existing catalog JSONB. */
+  property?: PropertyListingDetails
 }
 
 export interface Profile {

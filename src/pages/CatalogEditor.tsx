@@ -6,8 +6,9 @@ import { useAuth } from '../lib/authContext'
 import { supabase } from '../lib/supabaseClient'
 import { listCategories, createCategory, updateCategory, deleteCategory } from '../lib/api/categories'
 import { listItems, createItem, updateItem, deleteItem, uploadItemImage } from '../lib/api/items'
-import type { Category, Item, ItemTranslations, Language } from '../types'
+import type { Category, Item, ItemTranslations, Language, PropertyListingDetails } from '../types'
 import { safeImageUrl } from '../lib/safeUrl'
+import { getPropertyDetails } from '../lib/propertyListings'
 import { friendlyError } from '../lib/errors'
 import { fileInputStyle, IMAGE_UPLOAD_ACCEPT, takeSelectedFile } from '../lib/fileUpload'
 
@@ -18,6 +19,7 @@ export default function CatalogEditor() {
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null)
   const [newCategoryName, setNewCategoryName] = useState('')
   const [labels, setLabels] = useState({ itemLabel: 'Item', categoryLabel: 'Category' })
+  const [businessTypeSlug, setBusinessTypeSlug] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [actionError, setActionError] = useState('')
@@ -36,8 +38,8 @@ export default function CatalogEditor() {
       if (active) setLoadError('Your catalog could not be loaded. Please refresh and try again.')
     }).finally(() => { if (active) setLoading(false) })
     if (business.categoryId) {
-      supabase.from('business_categories').select('item_label, category_label').eq('id', business.categoryId).maybeSingle()
-        .then(({ data }) => { if (data) setLabels({ itemLabel: data.item_label, categoryLabel: data.category_label }) })
+      supabase.from('business_categories').select('slug, item_label, category_label').eq('id', business.categoryId).maybeSingle()
+        .then(({ data }) => { if (data) { setLabels({ itemLabel: data.item_label, categoryLabel: data.category_label }); setBusinessTypeSlug(data.slug) } })
     }
     return () => { active = false }
   }, [business])
@@ -86,15 +88,16 @@ export default function CatalogEditor() {
   if (loadError) return <DashboardLayout><div role="alert" style={catalogError}><AlertCircle size={18} /><span>{loadError}</span></div></DashboardLayout>
 
   const categoryItems = items.filter(i => i.categoryId === selectedCategoryId)
+  const isPropertyBusiness = businessTypeSlug === 'real-estate'
 
   return (
     <DashboardLayout>
-      <style>{'@media(max-width:700px){.catalog-layout{flex-direction:column!important}.catalog-sidebar{width:100%!important}.catalog-category-list{display:flex;overflow-x:auto;padding-bottom:4px}.catalog-category-list>div{min-width:156px}.catalog-section-header{align-items:flex-start!important;flex-direction:column!important}}'}</style>
+      <style>{'@media(max-width:700px){.catalog-layout{flex-direction:column!important}.catalog-sidebar{width:100%!important}.catalog-category-list{display:flex;overflow-x:auto;padding-bottom:4px}.catalog-category-list>div{min-width:156px}.catalog-section-header{align-items:flex-start!important;flex-direction:column!important}}@media(max-width:520px){.property-form-grid{grid-template-columns:1fr!important}}'}</style>
       <h1 style={{ fontFamily: 'Outfit, sans-serif', fontSize: 24, fontWeight: 600, color: '#0A0C10', marginBottom: 4 }}>
-        {labels.itemLabel === 'Service' ? 'Services' : labels.itemLabel === 'Product' ? 'Products' : 'Menu'}
+        {isPropertyBusiness ? 'Property listings' : labels.itemLabel === 'Service' ? 'Services' : labels.itemLabel === 'Product' ? 'Products' : 'Menu'}
       </h1>
       <p style={{ color: 'rgba(10,12,16,0.5)', fontSize: 14, marginBottom: 22 }}>
-        Build a clean, organized {labels.categoryLabel.toLowerCase()} and {labels.itemLabel.toLowerCase()} catalog for your customers.
+        {isPropertyBusiness ? 'Create polished apartment and property listings with pricing, specifications, amenities, and photo galleries.' : `Build a clean, organized ${labels.categoryLabel.toLowerCase()} and ${labels.itemLabel.toLowerCase()} catalog for your customers.`}
       </p>
       {actionError && <div role="alert" style={catalogError}><AlertCircle size={16} /><span>{actionError}</span><button type="button" onClick={() => setActionError('')} style={dismissError}><X size={14} /></button></div>}
 
@@ -152,6 +155,7 @@ export default function CatalogEditor() {
               categoryId={selectedCategoryId}
               languages={business.languages}
               itemLabel={labels.itemLabel}
+              isPropertyBusiness={isPropertyBusiness}
               items={categoryItems}
               onChange={setItems}
               allItems={items}
@@ -171,12 +175,13 @@ export default function CatalogEditor() {
 }
 
 function ItemsGrid({
-  businessId, categoryId, languages, itemLabel, items, allItems, onChange, currency,
+  businessId, categoryId, languages, itemLabel, isPropertyBusiness, items, allItems, onChange, currency,
 }: {
   businessId: string
   categoryId: string
   languages: Language[]
   itemLabel: string
+  isPropertyBusiness: boolean
   items: Item[]
   allItems: Item[]
   onChange: (items: Item[]) => void
@@ -188,11 +193,11 @@ function ItemsGrid({
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-        <button type="button" onClick={() => setBatchOpen(true)} style={batchBtn}>
+        {!isPropertyBusiness && <button type="button" onClick={() => setBatchOpen(true)} style={batchBtn}>
           <Images size={15} /> Batch add
-        </button>
+        </button>}
         <button type="button" onClick={() => setEditingId('new')} style={addBtn}>
-          <Plus size={15} /> Add {itemLabel.toLowerCase()}
+          <Plus size={15} /> {isPropertyBusiness ? 'Add property listing' : `Add ${itemLabel.toLowerCase()}`}
         </button>
       </div>
 
@@ -215,6 +220,7 @@ function ItemsGrid({
             categoryId={categoryId}
             languages={languages}
             itemLabel={itemLabel}
+            isPropertyBusiness={isPropertyBusiness}
             onCancel={() => setEditingId(null)}
             onSaved={item => { onChange([...allItems, item]); setEditingId(null) }}
           />
@@ -230,6 +236,7 @@ function ItemsGrid({
                 categoryId={categoryId}
                 languages={languages}
                 itemLabel={itemLabel}
+                isPropertyBusiness={isPropertyBusiness}
                 existing={item}
                 onCancel={() => setEditingId(null)}
                 onSaved={updated => { onChange(allItems.map(i => (i.id === updated.id ? updated : i))); setEditingId(null) }}
@@ -482,12 +489,13 @@ function readableFileName(fileName: string): string {
 }
 
 function ItemForm({
-  businessId, categoryId, languages, itemLabel, existing, onCancel, onSaved,
+  businessId, categoryId, languages, itemLabel, isPropertyBusiness, existing, onCancel, onSaved,
 }: {
   businessId: string
   categoryId: string
   languages: Language[]
   itemLabel: string
+  isPropertyBusiness: boolean
   existing?: Item
   onCancel: () => void
   onSaved: (item: Item) => void
@@ -496,12 +504,24 @@ function ItemForm({
   const [price, setPrice] = useState(existing?.price ?? 0)
   const [activeLang, setActiveLang] = useState<Language>('en')
   const [imageUrl, setImageUrl] = useState(existing?.imageUrl)
+  const [propertyDetails, setPropertyDetails] = useState<PropertyListingDetails>(() => existing ? getPropertyDetails(existing) : { transaction: 'sale', propertyType: 'Apartment', rentPeriod: 'month', amenities: [], gallery: [] })
+  const [propertyPhotos, setPropertyPhotos] = useState<string[]>(() => {
+    if (!isPropertyBusiness) return []
+    const storedGallery = existing ? getPropertyDetails(existing).gallery ?? [] : []
+    return storedGallery.length ? storedGallery : existing?.imageUrl ? [existing.imageUrl] : []
+  })
+  const [galleryUploading, setGalleryUploading] = useState(false)
+  const [galleryProgress, setGalleryProgress] = useState(0)
   const [isFeatured, setIsFeatured] = useState(existing?.isFeatured ?? false)
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [uploadError, setUploadError] = useState('')
   const [saveError, setSaveError] = useState('')
   const [saving, setSaving] = useState(false)
+
+  function patchPropertyDetails(patch: Partial<PropertyListingDetails>) {
+    setPropertyDetails(previous => ({ ...previous, ...patch }))
+  }
 
   async function handleImage(file: File) {
     if (uploading) return
@@ -519,18 +539,45 @@ function ItemForm({
     }
   }
 
+  async function handlePropertyPhotos(files: File[]) {
+    if (galleryUploading || files.length === 0) return
+    const remaining = Math.max(0, 8 - propertyPhotos.length)
+    const selected = files.slice(0, remaining)
+    if (selected.length < files.length) setUploadError('A listing can have up to 8 photos.')
+    if (selected.length === 0) return
+    setGalleryUploading(true)
+    setGalleryProgress(0)
+    setUploadError('')
+    for (let index = 0; index < selected.length; index += 1) {
+      try {
+        const url = await uploadItemImage(businessId, selected[index], progress => {
+          setGalleryProgress(Math.round(((index + progress / 100) / selected.length) * 100))
+        })
+        setPropertyPhotos(previous => [...previous, url].slice(0, 8))
+      } catch (error) {
+        setUploadError(friendlyError(error))
+      }
+    }
+    setGalleryUploading(false)
+  }
+
   async function handleSave() {
     if (!translations.en?.name?.trim()) return
+    if (uploading || galleryUploading) return
     setSaving(true)
     setSaveError('')
     try {
+      const nextImageUrl = isPropertyBusiness ? propertyPhotos[0] : imageUrl
+      const nextTranslations: ItemTranslations = isPropertyBusiness
+        ? { ...translations, property: { ...propertyDetails, gallery: propertyPhotos } }
+        : translations
       if (existing) {
-        await updateItem(existing.id, { price, translations, imageUrl, isFeatured })
-        onSaved({ ...existing, price, translations, imageUrl, isFeatured })
+        await updateItem(existing.id, { price, translations: nextTranslations, imageUrl: nextImageUrl, isFeatured })
+        onSaved({ ...existing, price, translations: nextTranslations, imageUrl: nextImageUrl, isFeatured })
       } else {
-        const item = await createItem({ businessId, categoryId, price, translations })
-        if (imageUrl || isFeatured) await updateItem(item.id, { imageUrl, isFeatured })
-        onSaved({ ...item, imageUrl, isFeatured })
+        const item = await createItem({ businessId, categoryId, price, translations: nextTranslations })
+        if (nextImageUrl || isFeatured) await updateItem(item.id, { imageUrl: nextImageUrl, isFeatured })
+        onSaved({ ...item, imageUrl: nextImageUrl, isFeatured })
       }
     } catch (error) {
       setSaveError(friendlyError(error))
@@ -545,7 +592,7 @@ function ItemForm({
       style={{ background: '#fff', borderRadius: 14, border: '1.5px solid #D4A853', padding: 16, marginBottom: 14, overflow: 'hidden' }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <span style={{ fontSize: 14, fontWeight: 600 }}>{existing ? `Edit ${itemLabel.toLowerCase()}` : `New ${itemLabel.toLowerCase()}`}</span>
+        <span style={{ fontSize: 14, fontWeight: 600 }}>{existing ? `Edit ${isPropertyBusiness ? 'property listing' : itemLabel.toLowerCase()}` : `New ${isPropertyBusiness ? 'property listing' : itemLabel.toLowerCase()}`}</span>
         <button onClick={onCancel} style={{ background: 'none', border: 'none', cursor: 'pointer' }}><X size={16} /></button>
       </div>
 
@@ -580,19 +627,72 @@ function ItemForm({
           rows={2}
           style={{ ...formInput, resize: 'vertical' }}
         />
-        {safeImageUrl(imageUrl) && (
-          <div style={itemImagePreview}>
-            <img
-              src={safeImageUrl(imageUrl) ?? undefined}
-              alt={`${translations[activeLang]?.name || itemLabel} photo preview`}
-              decoding="async"
-              style={itemImagePreviewImage}
-            />
-            <span style={itemImagePreviewLabel}>Photo preview</span>
-          </div>
+        {isPropertyBusiness && (
+          <section aria-label="Apartment listing details" style={{ display: 'grid', gap: 12, padding: 14, borderRadius: 12, border: '1px solid rgba(10,12,16,0.08)', background: '#FCFBF8' }}>
+            <div>
+              <strong style={{ display: 'block', fontFamily: 'Outfit, sans-serif', fontSize: 16, color: '#0A0C10' }}>Apartment details</strong>
+              <span style={{ color: 'rgba(10,12,16,0.5)', fontSize: 12 }}>Only the details you fill in will appear on the public listing.</span>
+            </div>
+            <div className="property-form-grid" style={propertyFormGrid}>
+              <label style={propertyFieldLabel}>Offering
+                <select value={propertyDetails.transaction} onChange={event => patchPropertyDetails({ transaction: event.target.value as PropertyListingDetails['transaction'] })} style={formInput}>
+                  <option value="sale">For sale</option><option value="rent">For rent</option>
+                </select>
+              </label>
+              <label style={propertyFieldLabel}>Property type
+                <select value={propertyDetails.propertyType ?? 'Apartment'} onChange={event => patchPropertyDetails({ propertyType: event.target.value })} style={formInput}>
+                  {['Apartment', 'Studio', 'Penthouse', 'Duplex', 'Condominium', 'Other'].map(type => <option key={type} value={type}>{type}</option>)}
+                </select>
+              </label>
+              <label style={propertyFieldLabel}>Bedrooms
+                <input type="number" min="0" max="50" step="1" value={propertyDetails.bedrooms ?? ''} onChange={event => patchPropertyDetails({ bedrooms: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="e.g. 2" style={formInput} />
+              </label>
+              <label style={propertyFieldLabel}>Bathrooms
+                <input type="number" min="0" max="50" step="1" value={propertyDetails.bathrooms ?? ''} onChange={event => patchPropertyDetails({ bathrooms: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="e.g. 1" style={formInput} />
+              </label>
+              <label style={propertyFieldLabel}>Floor area (m²)
+                <input type="number" min="0" step="0.1" value={propertyDetails.areaSqm ?? ''} onChange={event => patchPropertyDetails({ areaSqm: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="e.g. 96" style={formInput} />
+              </label>
+              <label style={propertyFieldLabel}>Floor
+                <input value={propertyDetails.floor ?? ''} onChange={event => patchPropertyDetails({ floor: event.target.value })} placeholder="e.g. 5th floor" maxLength={120} style={formInput} />
+              </label>
+              <label style={propertyFieldLabel}>Furnishing
+                <select value={propertyDetails.furnished ?? ''} onChange={event => patchPropertyDetails({ furnished: (event.target.value || undefined) as PropertyListingDetails['furnished'] })} style={formInput}>
+                  <option value="">Not specified</option><option value="furnished">Furnished</option><option value="semi-furnished">Semi-furnished</option><option value="unfurnished">Unfurnished</option>
+                </select>
+              </label>
+              {propertyDetails.transaction === 'rent' && <label style={propertyFieldLabel}>Rental period
+                <select value={propertyDetails.rentPeriod ?? 'month'} onChange={event => patchPropertyDetails({ rentPeriod: event.target.value as PropertyListingDetails['rentPeriod'] })} style={formInput}>
+                  <option value="month">Per month</option><option value="week">Per week</option><option value="day">Per day</option>
+                </select>
+              </label>}
+              <label style={{ ...propertyFieldLabel, gridColumn: '1 / -1' }}>Neighborhood / area
+                <input value={propertyDetails.neighborhood ?? ''} onChange={event => patchPropertyDetails({ neighborhood: event.target.value })} placeholder="e.g. Bole, Addis Ababa" maxLength={120} style={formInput} />
+              </label>
+              <label style={{ ...propertyFieldLabel, gridColumn: '1 / -1' }}>Amenities, separated by commas
+                <input value={(propertyDetails.amenities ?? []).join(', ')} onChange={event => patchPropertyDetails({ amenities: event.target.value.split(',').map(value => value.trim()).filter(Boolean).slice(0, 16) })} placeholder="Balcony, lift, parking" style={formInput} />
+              </label>
+            </div>
+          </section>
         )}
+        {isPropertyBusiness ? (
+          <section style={{ display: 'grid', gap: 10 }} aria-label="Apartment photos">
+            <div><strong style={{ fontSize: 13.5 }}>Listing photos</strong><p style={{ margin: '3px 0 0', color: 'rgba(10,12,16,0.48)', fontSize: 11.5 }}>Add up to 8 photos. The first photo is the listing cover.</p></div>
+            <label style={batchDropzone}>
+              <Upload size={18} />
+              <span>{galleryUploading ? `Uploading photos… ${galleryProgress}%` : propertyPhotos.length ? 'Add or replace listing photos' : 'Choose listing photos'}</span>
+              <small>JPEG, PNG, WebP, or phone photo formats · max 8</small>
+              <input type="file" accept={IMAGE_UPLOAD_ACCEPT} multiple style={fileInputStyle} disabled={galleryUploading} onClick={event => { event.currentTarget.value = '' }} onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ''; void handlePropertyPhotos(files) }} />
+            </label>
+            {galleryUploading && <div role="progressbar" aria-label="Apartment photo upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={galleryProgress} style={{ height: 5, borderRadius: 99, background: 'rgba(10,12,16,0.1)', overflow: 'hidden' }}><div style={{ width: `${galleryProgress}%`, height: '100%', background: '#D4A853', transition: 'width 180ms ease' }} /></div>}
+            {propertyPhotos.length > 0 && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))', gap: 8 }}>{propertyPhotos.map((url, index) => <div key={`${url}-${index}`} style={{ position: 'relative' }}><img src={safeImageUrl(url) ?? undefined} alt={`Listing photo ${index + 1}`} style={{ width: '100%', height: 100, objectFit: 'cover', borderRadius: 9, border: index === 0 ? '2px solid #D4A853' : '1px solid rgba(10,12,16,0.08)' }} />{index === 0 && <span style={{ position: 'absolute', left: 5, bottom: 5, padding: '3px 6px', borderRadius: 5, color: '#fff', background: 'rgba(10,12,16,.7)', fontSize: 9, fontWeight: 700 }}>COVER</span>}<button type="button" onClick={() => setPropertyPhotos(previous => previous.filter((_, photoIndex) => photoIndex !== index))} disabled={galleryUploading} aria-label={`Remove listing photo ${index + 1}`} style={{ position: 'absolute', right: 5, top: 5, width: 25, height: 25, display: 'grid', placeItems: 'center', border: 0, borderRadius: 99, background: 'rgba(10,12,16,.75)', color: '#fff', cursor: 'pointer' }}><X size={13} /></button></div>)}</div>}
+          </section>
+        ) : <>
+        {safeImageUrl(imageUrl) && <div style={itemImagePreview}>
+          <img src={safeImageUrl(imageUrl) ?? undefined} alt={`${translations[activeLang]?.name || itemLabel} photo preview`} decoding="async" style={itemImagePreviewImage} />
+          <span style={itemImagePreviewLabel}>Photo preview</span>
+        </div>}
         <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-          <input type="number" step="0.01" value={price} onChange={e => setPrice(parseFloat(e.target.value) || 0)} style={{ ...formInput, width: 120 }} placeholder="Price" />
           <label style={{ fontSize: 12.5, color: '#0A0C10', display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
             {safeImageUrl(imageUrl) && <img src={safeImageUrl(imageUrl) ?? undefined} alt="" width={32} height={32} loading="lazy" decoding="async" style={{ width: 32, height: 32, borderRadius: 6, objectFit: 'cover' }} />}
             <span style={{ padding: '8px 12px', borderRadius: 8, background: '#F6F3EE', display: 'inline-flex', alignItems: 'center', gap: 5, opacity: uploading ? 0.7 : 1 }}>
@@ -602,17 +702,21 @@ function ItemForm({
             <input type="file" accept={IMAGE_UPLOAD_ACCEPT} style={fileInputStyle} disabled={uploading} onClick={e => { e.currentTarget.value = '' }} onChange={e => { const file = takeSelectedFile(e.currentTarget); if (file) void handleImage(file) }} />
           </label>
         </div>
+        </>}
+        <label style={propertyFieldLabel}>{isPropertyBusiness ? `Asking price (${propertyDetails.transaction === 'rent' ? `per ${propertyDetails.rentPeriod ?? 'month'}` : 'total'})` : 'Price'}
+          <input type="number" min="0" step="0.01" value={price} onChange={event => setPrice(parseFloat(event.target.value) || 0)} style={formInput} placeholder="Enter price" />
+        </label>
         {uploading && <div role="progressbar" aria-label="Menu image upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadProgress ?? 0} style={{ height: 5, borderRadius: 99, background: 'rgba(10,12,16,0.1)', overflow: 'hidden' }}><div style={{ width: `${uploadProgress ?? 0}%`, height: '100%', background: '#D4A853', transition: 'width 180ms ease' }} /></div>}
         {uploadError && <div style={{ color: '#B91C1C', fontSize: 12.5 }}>{uploadError}</div>}
         {saveError && <div role="alert" style={{ display: 'flex', alignItems: 'flex-start', gap: 6, color: '#B91C1C', fontSize: 12.5 }}><AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />{saveError}</div>}
         <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, color: '#0A0C10', cursor: 'pointer' }}>
           <input type="checkbox" checked={isFeatured} onChange={e => setIsFeatured(e.target.checked)} style={{ width: 15, height: 15 }} />
-          Feature on homepage
+          {isPropertyBusiness ? 'Feature this listing on the homepage' : 'Feature on homepage'}
         </label>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 4 }}>
           <button onClick={onCancel} style={{ ...miniBtn, width: 'auto', padding: '8px 14px' }}>Cancel</button>
-          <button onClick={handleSave} disabled={saving || !translations.en?.name} style={{ ...addBtn, opacity: saving || !translations.en?.name ? 0.5 : 1 }}>
-            {saving ? 'Saving…' : 'Save'}
+          <button onClick={handleSave} disabled={saving || uploading || galleryUploading || !translations.en?.name} style={{ ...addBtn, opacity: saving || uploading || galleryUploading || !translations.en?.name ? 0.5 : 1 }}>
+            {saving ? 'Saving…' : isPropertyBusiness ? 'Save listing' : 'Save'}
           </button>
         </div>
       </div>
@@ -635,6 +739,8 @@ const addBtn: React.CSSProperties = {
 const formInput: React.CSSProperties = {
   border: '1px solid rgba(10,12,16,0.1)', borderRadius: 9, padding: '9px 11px', fontSize: 13.5, outline: 'none', fontFamily: 'inherit',
 }
+const propertyFormGrid: React.CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }
+const propertyFieldLabel: React.CSSProperties = { display: 'grid', gap: 5, color: '#34363A', fontSize: 12, fontWeight: 650 }
 const itemImagePreview: React.CSSProperties = { position: 'relative', borderRadius: 12, overflow: 'hidden', background: '#F6F3EE', border: '1px solid rgba(10,12,16,0.08)', minHeight: 180, display: 'flex', alignItems: 'center', justifyContent: 'center' }
 const itemImagePreviewImage: React.CSSProperties = { display: 'block', width: '100%', maxHeight: 260, objectFit: 'contain', objectPosition: 'center', background: '#F6F3EE' }
 const itemImagePreviewLabel: React.CSSProperties = { position: 'absolute', left: 10, bottom: 10, padding: '5px 8px', borderRadius: 7, background: 'rgba(10,12,16,0.72)', color: '#fff', fontSize: 10.5, fontWeight: 700, letterSpacing: 0.2 }

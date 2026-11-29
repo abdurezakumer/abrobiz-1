@@ -12,6 +12,7 @@ import { MenuSection } from './StorefrontMenu'
 import { AboutSection } from './StorefrontAbout'
 import { ContactSection } from './StorefrontContact'
 import { BookSection } from './StorefrontBook'
+import PropertyHome from './PropertyHome'
 import { safeImageUrl } from '../../lib/safeUrl'
 
 export default function StorefrontHome() {
@@ -20,11 +21,14 @@ export default function StorefrontHome() {
       pagePath="/home"
       render={({ business, categories, items, labels, lang, theme, entitlements, approvedCopy }) => {
         if (!business) return null
+        const copy = approvedCopy[lang] ?? approvedCopy.en
+        if (labels.slug === 'real-estate') {
+          return <PropertyHome business={business} categories={categories} items={items} labels={labels} lang={lang} theme={theme} entitlements={entitlements} copy={copy} />
+        }
         const open = isOpenNow(business.openingHours, business.timezone)
         const featured = items.filter(i => i.isFeatured && i.isAvailable).slice(0, 4)
         const fallback = featured.length === 0 ? items.filter(i => i.isAvailable).slice(0, 4) : []
         const highlight = featured.length > 0 ? featured : fallback
-        const copy = approvedCopy[lang] ?? approvedCopy.en
         const aboutSnippet = (copy?.about?.description || business.aboutContent || business.description || '').slice(0, 220)
         const todayKey = currentWeekday(business.timezone)
         const todayHours = business.openingHours[todayKey]
