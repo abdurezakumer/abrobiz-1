@@ -14,10 +14,13 @@ describe('property listing data', () => {
       transaction: 'rent', propertyType: 'Apartment', bedrooms: 2, bathrooms: 1, areaSqm: 96,
       furnished: 'semi-furnished', neighborhood: 'Bole', amenities: ['Balcony', 'Lift'],
       gallery: ['https://images.example.com/one.webp', 'javascript:alert(1)'],
+      videoUrl: 'https://media.example.com/tour.mp4',
     }))
     expect(details).toMatchObject({ transaction: 'rent', propertyType: 'Apartment', bedrooms: 2, bathrooms: 1, areaSqm: 96, furnished: 'semi-furnished', neighborhood: 'Bole' })
     expect(details.amenities).toEqual(['Balcony', 'Lift'])
     expect(details.gallery).toEqual(['https://images.example.com/one.webp'])
+    expect(details.videoUrl).toBe('https://media.example.com/tour.mp4')
+    expect(getPropertyDetails(item({ transaction: 'sale', videoUrl: 'https://user:pass@media.example.com/tour.mp4' })).videoUrl).toBeUndefined()
   })
 
   it('uses the existing list price and avoids inventing missing prices', () => {

@@ -19,7 +19,7 @@ const category: Category = { id: 'apartments', businessId: business.id, name: 'A
 const listings: Item[] = [
   {
     id: 'bole-apartment', businessId: business.id, categoryId: category.id, price: 18000, isAvailable: true, isFeatured: true, sortOrder: 0,
-    translations: { en: { name: 'Bole residence', description: 'Sunlit two-bedroom apartment.' }, property: { transaction: 'rent', propertyType: 'Apartment', bedrooms: 2, bathrooms: 1, areaSqm: 96, neighborhood: 'Bole', rentPeriod: 'month', amenities: ['Balcony', 'Lift'], gallery: ['https://images.example.test/bole.webp'] } },
+    translations: { en: { name: 'Bole residence', description: 'Sunlit two-bedroom apartment.' }, property: { transaction: 'rent', propertyType: 'Apartment', bedrooms: 2, bathrooms: 1, areaSqm: 96, neighborhood: 'Bole', rentPeriod: 'month', amenities: ['Balcony', 'Lift'], gallery: ['https://images.example.test/bole.webp'], videoUrl: 'https://media.example.test/tour.mp4' } },
   },
   {
     id: 'old-town-flat', businessId: business.id, categoryId: category.id, price: 0, isAvailable: true, isFeatured: false, sortOrder: 1,
@@ -42,6 +42,7 @@ describe('real-estate storefront', () => {
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.getByRole('heading', { name: 'Bole residence' })).toBeInTheDocument()
     expect(dialog.getByText('96 m²')).toBeInTheDocument()
+    expect(dialog.getByLabelText('Bole residence video tour').querySelector('video')).toHaveAttribute('src', 'https://media.example.test/tour.mp4')
     expect(dialog.getByRole('link', { name: /enquire on whatsapp/i })).toHaveAttribute('target', '_blank')
   })
 

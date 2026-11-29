@@ -46,12 +46,20 @@ ownership/attribution, scopes, and rate limits.
   manual tokens.
 - Supabase service-role credentials remain server-side in Vercel. They are not
   given to Claude or placed in browser storage.
-- MCP can read authorized business/catalog/marketing data, make limited edits
-  to owner-owned public profile fields, and create or update marketing drafts.
-  It cannot publish/approve drafts, change billing, delete records, run SQL,
-  execute code, make arbitrary HTTP requests, or send campaigns.
-- Claude's `mcp:tools` scope is supported as tool access; draft changes still
-  require the separately approved `mcp:drafts:write` scope.
+- MCP access for non-super-admin accounts remains locked until a super admin
+  approves the account. Existing approval and MFA controls still apply.
+- With the separately requested and explicitly consented
+  `mcp:business:write` scope, a business owner can edit their public website
+  settings, catalog and real-estate listings, upload validated images/videos,
+  and publish/unpublish only when their current AbroBiz trial or subscription
+  allows it. Every write checks exact business ownership again on the server.
+- Staff roles cannot use website-write tools. MCP cannot access account
+  security, roles, billing, payment approval, another owner's business, run
+  SQL, execute code, make arbitrary HTTP requests, or send campaigns.
+- Existing OAuth tokens are not upgraded when the scope is added. Reconnect
+  Claude and explicitly approve the website-management scope to grant it.
+- Claude's `mcp:tools` scope remains read/tool access. Draft edits and
+  website/catalog management require their separate write scopes.
 
 Clients without OAuth support can use a legacy bearer token generated in
 **Account security → Claude via AbroBiz MCP → Advanced**. It is shown once and
@@ -59,8 +67,9 @@ can be revoked from Account Security.
 
 ## Deployment
 
-Apply migrations `0063_mcp_access_tokens_and_audit.sql` and
-`0065_mcp_oauth_authorization.sql` to the Supabase project. Configure these
+Apply migrations `0063_mcp_access_tokens_and_audit.sql`,
+`0065_mcp_oauth_authorization.sql`, and `0071_mcp_owner_media_bucket.sql` to
+the Supabase project. Configure these
 server-only Vercel variables:
 
 ```text
@@ -69,7 +78,13 @@ SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVER_ONLY_SERVICE_ROLE_KEY
 APP_ENV=production
 SITE_URL=https://abrobiz.com
 MCP_ALLOWED_HOSTS=abrobiz.com,www.abrobiz.com
+MCP_MEDIA_ALLOWED_HOSTS=
 ```
+
+Uploads accept JPEG, PNG, WebP, MP4, or WebM up to 3 MiB. If `source_url` is
+used, its exact hostname must be listed in `MCP_MEDIA_ALLOWED_HOSTS`; redirects,
+private IP addresses, unsupported signatures, and oversized responses are
+rejected. Base64 uploads do not require a media host allowlist.
 
 `SUPABASE_SERVICE_ROLE_KEY` must never have a `VITE_` prefix. Do not place
 user access tokens, refresh tokens, or authorization codes in environment
@@ -83,8 +98,13 @@ variables, GitHub, or logs.
 | `get_platform_overview` | Super administrator | Read bounded platform counts and approved-revenue aggregate |
 | `list_my_businesses` | Owner, permitted administrator, or scoped marketing role | List only businesses the account is allowed to manage |
 | `get_business_details` | Authorized business | Read profile and public-facing configuration |
-| `update_business_profile` | Business owner | Update allowlisted public profile fields only |
+| `update_business_profile` | Owner + `mcp:business:write` | Manage public website profile, branding, SEO, theme and template |
+| `set_business_publication` | Owner + `mcp:business:write` | Publish/unpublish with a valid plan/trial and no account block |
 | `list_products_or_services` | Authorized business | Read current catalog data |
+| `create_catalog_category`, `update_catalog_category` | Owner + `mcp:business:write` | Create and edit catalog categories |
+| `create_catalog_item`, `update_catalog_item`, `archive_catalog_item` | Owner + `mcp:business:write` | Manage products, menu items and services without hard deletion |
+| `create_property_listing`, `update_property_listing` | Real-estate owner + `mcp:business:write` | Create/edit structured apartment listings and video tours |
+| `upload_business_media` | Owner + `mcp:business:write` | Upload validated image/video assets; 3 MiB per file, 12 per hour |
 | `get_marketing_analytics` | Authorized business/marketing role | Read bounded referral, payment, conversion, and commission summaries |
 | `get_recent_leads` | Owner, support, or authorized marketing role | Read bounded contact-form leads |
 | `list_marketing_drafts` | Business owner or content administrator | Read existing website-copy drafts |
@@ -119,12 +139,15 @@ Claude connector flow.
 
 ## Production rollout
 
-1. Review and apply `0065_mcp_oauth_authorization.sql` to Supabase.
+1. Review and apply `0065_mcp_oauth_authorization.sql` and
+   `0071_mcp_owner_media_bucket.sql` to Supabase.
 2. Confirm the server-only Vercel variables above, including the canonical
    `SITE_URL=https://abrobiz.com`.
 3. Deploy the Vercel build through the normal release process.
 4. Add the Claude connector with **Sign in now** and **Register automatically**,
-   then sign in to AbroBiz and approve the requested permissions.
+   then sign in to AbroBiz and explicitly approve `mcp:business:write` when
+   website management is requested. Reconnect existing Claude connections;
+   existing tokens are not widened automatically.
 5. Verify `get_integration_status`, account-level revocation, and cross-tenant
    denial. Inspect logs without printing authorization headers or tokens.
 

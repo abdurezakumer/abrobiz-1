@@ -21,6 +21,8 @@ describe('AbroBiz MCP OAuth security primitives', () => {
     expect(requestedScopes(undefined)).toEqual(['mcp:read'])
     expect(requestedScopes('mcp:tools')).toEqual(['mcp:tools'])
     expect(requestedScopes('mcp:read mcp:drafts:write')).toEqual(['mcp:read', 'mcp:drafts:write'])
+    expect(requestedScopes('mcp:business:write')).toEqual(['mcp:business:write'])
+    expect(requestedScopes('mcp:read mcp:business:write')).toEqual(['mcp:read', 'mcp:business:write'])
     expect(requestedScopes('mcp:drafts:write')).toBeNull()
     expect(requestedScopes('admin')).toBeNull()
   })

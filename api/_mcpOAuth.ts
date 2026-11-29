@@ -5,7 +5,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
 
 export const MCP_RESOURCE = 'https://abrobiz.com/api/mcp'
-export const OAUTH_SCOPES = ['mcp:tools', 'mcp:read', 'mcp:drafts:write'] as const
+export const OAUTH_SCOPES = ['mcp:tools', 'mcp:read', 'mcp:drafts:write', 'mcp:business:write'] as const
 export type OAuthScope = typeof OAUTH_SCOPES[number]
 
 export function appOrigin(): string {
@@ -57,7 +57,7 @@ export function requestedScopes(value: unknown): OAuthScope[] | null {
   if (value === undefined || value === null || value === '') return ['mcp:read']
   if (typeof value !== 'string' || value.length > 200) return null
   const parts = [...new Set(value.split(/[\s,]+/).filter(Boolean))]
-  if ((!parts.includes('mcp:read') && !parts.includes('mcp:tools')) || parts.length > OAUTH_SCOPES.length || parts.some(scope => !OAUTH_SCOPES.includes(scope as OAuthScope))) return null
+  if ((!parts.includes('mcp:read') && !parts.includes('mcp:tools') && !parts.includes('mcp:business:write')) || parts.length > OAUTH_SCOPES.length || parts.some(scope => !OAUTH_SCOPES.includes(scope as OAuthScope))) return null
   return parts as OAuthScope[]
 }
 

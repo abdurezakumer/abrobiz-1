@@ -63,6 +63,7 @@ export interface PropertyListingDetails {
   neighborhood?: string
   amenities?: string[]
   gallery?: string[]
+  videoUrl?: string
 }
 
 export interface ItemTranslations {

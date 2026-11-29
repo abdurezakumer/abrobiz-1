@@ -6,7 +6,7 @@ import type { StorefrontTheme } from '../../lib/storefrontTheme'
 import type { GeneratedCopy } from '../../lib/aiCopy'
 import type { StorefrontEntitlements, StorefrontLabels } from '../../lib/useStorefrontData'
 import { formatPropertyPrice, getPropertyDetails } from '../../lib/propertyListings'
-import { safeImageUrl, safeTel, safeWhatsappUrl } from '../../lib/safeUrl'
+import { safeHttpsUrl, safeImageUrl, safeTel, safeWhatsappUrl } from '../../lib/safeUrl'
 import StorefrontReviews from '../../components/StorefrontReviews'
 import { AboutSection } from './StorefrontAbout'
 import { ContactSection } from './StorefrontContact'
@@ -182,6 +182,7 @@ function PropertyDetailsDialog({ item, business, category, theme, lang, activePh
   const description = item.translations[lang]?.description || item.translations.en?.description
   const gallery = [...new Set([safeImageUrl(item.imageUrl), ...(details.gallery ?? []).map(safeImageUrl)].filter((url): url is string => Boolean(url)))].slice(0, 8)
   const activeImage = gallery[activePhoto] ?? gallery[0]
+  const videoUrl = safeHttpsUrl(details.videoUrl)
   const whatsapp = safeWhatsappUrl(business.phone)
   const whatsappHref = whatsapp ? `${whatsapp}?text=${encodeURIComponent(`Hello ${business.name}, I am interested in ${name}${details.neighborhood ? ` in ${details.neighborhood}` : ''}.` )}` : null
   const tel = safeTel(business.phone)
@@ -206,6 +207,7 @@ function PropertyDetailsDialog({ item, business, category, theme, lang, activePh
             <PropertySpecs details={details} theme={theme} />
             {(details.floor || details.furnished) && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14 }}>{details.floor && <DetailPill label="Floor" value={details.floor} theme={theme} accent={business.accentColor} />}{details.furnished && <DetailPill label="Furnishing" value={details.furnished.replace('-', ' ')} theme={theme} accent={business.accentColor} />}</div>}
             {description && <p style={{ color: theme.textDim, fontSize: 14, lineHeight: 1.75, marginTop: 20 }}>{description}</p>}
+            {videoUrl && <section aria-label={`${name} video tour`} style={{ marginTop: 18 }}><h3 style={{ margin: '0 0 8px', fontFamily: theme.headingFont, fontSize: 17 }}>Property video tour</h3><video src={videoUrl} controls playsInline preload="none" poster={activeImage} style={{ display: 'block', width: '100%', maxHeight: 420, borderRadius: 14, background: '#090b0b' }}>Your browser does not support video playback.</video></section>}
             {details.amenities?.length ? <div style={{ marginTop: 20 }}><h3 style={{ margin: '0 0 10px', fontFamily: theme.headingFont, fontSize: 18 }}>Features & amenities</h3><div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>{details.amenities.map(amenity => <span key={amenity} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 10px', borderRadius: 99, border: `1px solid ${theme.border}`, color: theme.textDim, fontSize: 11.5 }}><Check size={13} color={business.accentColor} />{amenity}</span>)}</div></div> : null}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 9, marginTop: 25 }}>
               {whatsappHref && <a href={whatsappHref} target="_blank" rel="noopener noreferrer" className="property-focus" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '12px 16px', borderRadius: 10, background: business.accentColor, color: '#10120F', textDecoration: 'none', fontWeight: 800, fontSize: 12.5 }}><MessageCircle size={16} /> Enquire on WhatsApp</a>}

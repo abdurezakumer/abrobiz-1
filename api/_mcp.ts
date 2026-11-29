@@ -58,7 +58,64 @@ export function isUuid(value: unknown): value is string {
 }
 
 export function hasMcpScope(principal: Pick<McpPrincipal, 'scopes'>, scope: string): boolean {
-  return principal.scopes.includes(scope) || (scope === 'mcp:read' && principal.scopes.includes('mcp:tools'))
+  return principal.scopes.includes(scope) || (scope === 'mcp:read' && (principal.scopes.includes('mcp:tools') || principal.scopes.includes('mcp:business:write')))
+}
+
+export function validateBusinessSettingsPatch(value: unknown): { valid: true; patch: Record<string, unknown> } | { valid: false; reason: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { valid: false, reason: 'Website settings must be an object.' }
+  const input = value as Record<string, unknown>
+  const allowed = new Set(['name', 'description', 'about_content', 'phone', 'email', 'address', 'maps_url', 'social', 'logo_url', 'cover_url', 'gallery_urls', 'accent_color', 'languages', 'opening_hours', 'seo_title', 'seo_description', 'seo_image_url', 'seo_indexing_enabled', 'template_slug'])
+  if (!Object.keys(input).length || Object.keys(input).some(key => !allowed.has(key))) return { valid: false, reason: 'Website settings are empty or include a protected field.' }
+  const textLimits: Record<string, number> = { name: 120, description: 2000, about_content: 5000, phone: 40, email: 160, address: 500, maps_url: 500, logo_url: 1000, cover_url: 1000, accent_color: 16, seo_title: 70, seo_description: 160, seo_image_url: 1000, template_slug: 100 }
+  for (const [key, max] of Object.entries(textLimits)) {
+    const field = input[key]
+    if (field === undefined) continue
+    if (typeof field !== 'string' || field.length > max || /[<>\r\n]/.test(field) || (key === 'name' && !field.trim())) return { valid: false, reason: `Invalid ${key.replaceAll('_', ' ')}.` }
+  }
+  for (const key of ['logo_url', 'cover_url', 'seo_image_url', 'maps_url']) {
+    const field = input[key]
+    if (field === undefined || field === null || field === '') continue
+    if (!isSafeHttpsUrl(field, 1000)) return { valid: false, reason: `${key.replaceAll('_', ' ')} must be an HTTPS URL.` }
+  }
+  if (typeof input.phone === 'string' && input.phone.trim() && !/^[+0-9()\-. ]{3,40}$/.test(input.phone.trim())) return { valid: false, reason: 'Phone number format is invalid.' }
+  if (typeof input.email === 'string' && input.email.trim() && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(input.email.trim())) return { valid: false, reason: 'Email format is invalid.' }
+  if (input.accent_color !== undefined && !/^#[0-9a-f]{6}$/i.test(String(input.accent_color))) return { valid: false, reason: 'Accent color must be a six-digit hex color.' }
+  if (input.gallery_urls !== undefined && (!Array.isArray(input.gallery_urls) || input.gallery_urls.length > 20 || !input.gallery_urls.every(url => isSafeHttpsUrl(url, 1000)))) return { valid: false, reason: 'Gallery URLs must be up to 20 HTTPS links.' }
+  if (input.languages !== undefined && (!Array.isArray(input.languages) || input.languages.length < 1 || input.languages.length > 3 || !input.languages.every(language => ['en', 'am', 'or'].includes(String(language))))) return { valid: false, reason: 'Choose one or more supported languages.' }
+  if (input.seo_indexing_enabled !== undefined && typeof input.seo_indexing_enabled !== 'boolean') return { valid: false, reason: 'SEO indexing must be enabled or disabled.' }
+  if (input.social !== undefined) {
+    if (!input.social || typeof input.social !== 'object' || Array.isArray(input.social)) return { valid: false, reason: 'Social links must be an object.' }
+    const social = input.social as Record<string, unknown>
+    const allowedSocial = new Set(['facebookUrl', 'instagramUrl', 'tiktokUrl', 'telegramHandle'])
+    if (Object.keys(social).some(key => !allowedSocial.has(key)) || Object.values(social).some(field => typeof field !== 'string' || field.length > 300 || /[<>\r\n]/.test(field))) return { valid: false, reason: 'Social links are invalid.' }
+    for (const [key, linkValue] of Object.entries(social)) {
+      const link = linkValue as string
+      if (!link.trim()) continue
+      if (key === 'telegramHandle') {
+        if (!/^@?[A-Za-z0-9_]{5,32}$/.test(link.trim())) return { valid: false, reason: 'Telegram username is invalid.' }
+      } else if (!isSafeHttpsUrl(link, 300)) return { valid: false, reason: 'Social links must be HTTPS URLs.' }
+    }
+  }
+  if (input.opening_hours !== undefined && !isValidOpeningHours(input.opening_hours)) return { valid: false, reason: 'Opening hours do not match the AbroBiz weekly schedule format.' }
+  return { valid: true, patch: input }
+}
+
+function isSafeHttpsUrl(value: unknown, maxLength: number): boolean {
+  if (typeof value !== 'string' || !value.trim() || value.length > maxLength) return false
+  try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password } catch { return false }
+}
+
+function isValidOpeningHours(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const hours = value as Record<string, unknown>
+  const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+  const validTime = (time: unknown) => typeof time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(time)
+  return Object.keys(hours).length === 7 && days.every(day => {
+    const slot = hours[day]
+    if (!slot || typeof slot !== 'object' || Array.isArray(slot)) return false
+    const row = slot as Record<string, unknown>
+    return Object.keys(row).every(key => ['open', 'close', 'closed'].includes(key)) && validTime(row.open) && validTime(row.close) && typeof row.closed === 'boolean'
+  })
 }
 
 export function hasMcpPermission(principal: Pick<McpPrincipal, 'role' | 'adminRole'>, permission: string): boolean {
@@ -193,6 +250,30 @@ export async function consumeMcpRateLimit(principal: McpPrincipal): Promise<void
   if (data !== true) throw new McpRateLimitError('MCP request limit reached')
 }
 
+export async function consumeMcpMediaRateLimit(principal: McpPrincipal): Promise<void> {
+  const { data, error } = await principal.db.rpc('consume_rate_limit', {
+    p_key: `mcp:media:${principal.userId}`,
+    p_limit: 12,
+    p_window_seconds: 3600,
+  })
+  if (error) throw new McpConfigurationError('MCP media rate limiting is unavailable')
+  if (data !== true) throw new McpRateLimitError('MCP media request limit reached')
+}
+
+export async function requireOwnedBusinessWrite(principal: McpPrincipal, businessId: string): Promise<any> {
+  if (!hasMcpScope(principal, 'mcp:business:write')) throw new McpAuthorizationError('Business write scope was not granted')
+  if (principal.role !== 'owner' && !isSuperAdmin(principal)) throw new McpAuthorizationError('Staff roles cannot manage storefronts through MCP')
+  const business = await getAuthorizedBusiness(principal, businessId)
+  if (!business || !mayWriteOwnedBusiness(principal, business.owner_id)) throw new McpAuthorizationError('Business is not owned by this connected account')
+  return business
+}
+
+export function mayWriteOwnedBusiness(principal: Pick<McpPrincipal, 'userId' | 'role' | 'adminRole' | 'scopes'>, ownerId: unknown): boolean {
+  return hasMcpScope(principal, 'mcp:business:write')
+    && (principal.role === 'owner' || isSuperAdmin(principal))
+    && ownerId === principal.userId
+}
+
 function metadataSafe(metadata: Record<string, unknown> | undefined): Record<string, string | number | boolean> {
   const result: Record<string, string | number | boolean> = {}
   for (const [key, value] of Object.entries(metadata ?? {})) {
@@ -239,7 +320,7 @@ export async function getAuthorizedBusiness(
   if (!isUuid(businessId)) return null
   const { data: business, error } = await principal.db
     .from('businesses')
-    .select('id, owner_id, category_id, name, slug, description, about_content, gallery_urls, logo_url, cover_url, phone, email, address, maps_url, template_slug, languages, accent_color, opening_hours, social, currency, timezone, is_published, is_blocked, blocked_reason, created_at, updated_at')
+    .select('id, owner_id, category_id, name, slug, description, about_content, gallery_urls, logo_url, cover_url, phone, email, address, maps_url, template_slug, languages, accent_color, opening_hours, social, seo_title, seo_description, seo_image_url, seo_indexing_enabled, currency, timezone, is_published, is_blocked, blocked_reason, created_at, updated_at')
     .eq('id', businessId)
     .maybeSingle()
   if (error || !business) return null

@@ -4,6 +4,14 @@ import { safeImageUrl } from './safeUrl'
 const validFurnishing = new Set<PropertyListingDetails['furnished']>(['furnished', 'semi-furnished', 'unfurnished'])
 const validRentPeriods = new Set<PropertyListingDetails['rentPeriod']>(['month', 'week', 'day'])
 
+function safeVideoUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 1000) return undefined
+  try {
+    const url = new URL(value.trim())
+    return url.protocol === 'https:' && !url.username && !url.password ? url.toString() : undefined
+  } catch { return undefined }
+}
+
 export function getPropertyDetails(item: Item): PropertyListingDetails {
   const raw: unknown = item.translations.property
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { transaction: 'sale' }
@@ -23,6 +31,7 @@ export function getPropertyDetails(item: Item): PropertyListingDetails {
     neighborhood: text(value.neighborhood),
     amenities: Array.isArray(value.amenities) ? value.amenities.filter((entry): entry is string => typeof entry === 'string').map(entry => entry.trim().slice(0, 60)).filter(Boolean).slice(0, 16) : [],
     gallery: Array.isArray(value.gallery) ? value.gallery.map(safeImageUrl).filter((url): url is string => Boolean(url)).slice(0, 8) : [],
+    videoUrl: safeVideoUrl(value.videoUrl),
   }
 }
 

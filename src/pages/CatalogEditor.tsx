@@ -672,6 +672,9 @@ function ItemForm({
               <label style={{ ...propertyFieldLabel, gridColumn: '1 / -1' }}>Amenities, separated by commas
                 <input value={(propertyDetails.amenities ?? []).join(', ')} onChange={event => patchPropertyDetails({ amenities: event.target.value.split(',').map(value => value.trim()).filter(Boolean).slice(0, 16) })} placeholder="Balcony, lift, parking" style={formInput} />
               </label>
+              <label style={{ ...propertyFieldLabel, gridColumn: '1 / -1' }}>Property video tour URL
+                <input type="url" value={propertyDetails.videoUrl ?? ''} onChange={event => patchPropertyDetails({ videoUrl: event.target.value || undefined })} placeholder="https://…" maxLength={1000} style={formInput} />
+              </label>
             </div>
           </section>
         )}

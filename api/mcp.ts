@@ -3,9 +3,11 @@
 
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
 import { hostHeaderValidation, originValidation, toNodeHandler } from '@modelcontextprotocol/node'
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
   authenticateMcpRequest,
+  consumeMcpMediaRateLimit,
   consumeMcpRateLimit,
   getAuthorizedBusiness,
   hasMcpPermission,
@@ -22,17 +24,52 @@ import {
   McpConfigurationError,
   McpRateLimitError,
   recordMcpAudit,
+  requireOwnedBusinessWrite,
   textResult,
-  validateBusinessProfilePatch,
+  validateBusinessSettingsPatch,
   withMcpTimeout,
   type McpPrincipal,
   type McpRequest,
   validateDraftContent,
 } from './_mcp.js'
+import { decodeMcpMediaBase64, fetchApprovedMcpMedia, MCP_MEDIA_MAX_BYTES, validateMcpMediaSource, type McpMediaKind } from './_mcpMedia.js'
 
-const MAX_BODY = 64 * 1024
+const MAX_BODY = 4_400_000
+export const config = { api: { bodyParser: false } }
 const serverInfo = { name: 'AbroBiz MCP', version: '1.0.0' }
 const dateText = z.string().max(40).optional()
+const propertyDetailsSchema = z.object({
+  transaction: z.enum(['sale', 'rent']).optional(),
+  propertyType: z.string().max(80).optional(),
+  bedrooms: z.number().int().min(0).max(50).optional(),
+  bathrooms: z.number().min(0).max(50).optional(),
+  areaSqm: z.number().min(0).max(1_000_000).optional(),
+  floor: z.string().max(120).optional(),
+  furnished: z.enum(['furnished', 'semi-furnished', 'unfurnished']).optional(),
+  rentPeriod: z.enum(['month', 'week', 'day']).optional(),
+  neighborhood: z.string().max(120).optional(),
+  amenities: z.array(z.string().min(1).max(60)).max(16).optional(),
+  gallery: z.array(z.string().url().max(1000)).max(8).optional(),
+  videoUrl: z.string().url().max(1000).nullable().optional(),
+}).strict()
+
+function isHttpsUrl(value: string | undefined | null): boolean {
+  if (!value) return true
+  try { const parsed = new URL(value); return parsed.protocol === 'https:' && !parsed.username && !parsed.password } catch { return false }
+}
+
+function validateItemText(value: string | undefined): boolean {
+  return value === undefined || (!/[<>]/.test(value) && !Array.from(value).some(char => {
+    const code = char.charCodeAt(0)
+    return code < 32 && code !== 9 && code !== 10 && code !== 13
+  }))
+}
+
+function assertPropertyUrls(value: z.infer<typeof propertyDetailsSchema> | undefined) {
+  if (!value) return
+  if (value.videoUrl && !isHttpsUrl(value.videoUrl)) throw new Error('Property video must use an HTTPS URL.')
+  if (value.gallery?.some(url => !isHttpsUrl(url))) throw new Error('Property gallery entries must use HTTPS URLs.')
+}
 
 function json(res: any, status: number, body: unknown, headers: Record<string, string> = {}) {
   if (res.headersSent) return
@@ -78,6 +115,25 @@ async function requireBusiness(principal: McpPrincipal, businessId: string): Pro
   return business
 }
 
+async function requireBusinessWrite(principal: McpPrincipal, businessId: string): Promise<any> {
+  return requireOwnedBusinessWrite(principal, businessId)
+}
+
+async function requireOwnedCategory(principal: McpPrincipal, businessId: string, categoryId: string) {
+  await requireBusinessWrite(principal, businessId)
+  const { data, error } = await principal.db.from('categories').select('id').eq('id', categoryId).eq('business_id', businessId).maybeSingle()
+  if (error || !data) throw new McpAuthorizationError('Catalog category is not owned by this business')
+}
+
+async function requireRealEstateBusiness(principal: McpPrincipal, businessId: string) {
+  const business = await requireBusinessWrite(principal, businessId)
+  const { data: category, error } = business.category_id
+    ? await principal.db.from('business_categories').select('slug').eq('id', business.category_id).maybeSingle()
+    : { data: null, error: null }
+  if (error || category?.slug !== 'real-estate') throw new McpAuthorizationError('Property listing tools are available only for a real-estate business')
+  return business
+}
+
 function requirePermission(principal: McpPrincipal, permission: string) {
   if (!hasMcpPermission(principal, permission)) throw new McpAuthorizationError('Permission is required')
 }
@@ -99,14 +155,14 @@ function createMcpServer(principal: McpPrincipal, req: McpRequest): McpServer {
 
   server.registerTool('get_integration_status', {
     title: 'Get AbroBiz integration status',
-    description: 'Return the authenticated AbroBiz MCP connection status, permissions, scopes, and draft-approval boundary. Never returns the secret token.',
+    description: 'Return authenticated AbroBiz MCP connection status, permissions, granted scopes, and approval boundaries. Never returns the secret token.',
   }, async () => audited(principal, req, 'get_integration_status', undefined, async () => ({
     status: 'connected',
     tokenPrefix: principal.tokenPrefix,
     expiresAt: principal.expiresAt,
     scopes: principal.scopes,
     role: principal.adminRole === 'none' ? principal.role : principal.adminRole,
-    approvalBoundary: 'AbroBiz MCP can read authorized data, edit limited owner profile fields, and manage marketing drafts. Publishing, approval, billing, deletion, and external sends remain in the AbroBiz human workflow.',
+    approvalBoundary: 'Website and catalog write tools require the explicitly approved mcp:business:write scope and verify business ownership on every call. Account security, roles, billing, payment review, and other owners’ businesses remain unavailable.',
   })))
 
   server.registerTool('get_my_sales_summary', {
@@ -165,12 +221,12 @@ function createMcpServer(principal: McpPrincipal, req: McpRequest): McpServer {
   }, async ({ business_id }) => audited(principal, req, 'get_business_details', business_id, async () => {
     const business = await requireBusiness(principal, business_id)
     const { data: category } = business.category_id ? await principal.db.from('business_categories').select('id, slug, label, item_label, category_label').eq('id', business.category_id).maybeSingle() : { data: null }
-    return { id: business.id, ownerId: business.owner_id, name: business.name, slug: business.slug, category, description: business.description, aboutContent: business.about_content, galleryUrls: business.gallery_urls ?? [], logoUrl: business.logo_url, coverUrl: business.cover_url, phone: business.phone, email: business.email, address: business.address, mapsUrl: business.maps_url, templateSlug: business.template_slug, languages: business.languages, accentColor: business.accent_color, openingHours: business.opening_hours, social: business.social, currency: business.currency, timezone: business.timezone, isPublished: business.is_published, isBlocked: business.is_blocked, blockedReason: business.blocked_reason, createdAt: business.created_at, updatedAt: business.updated_at }
+    return { id: business.id, ownerId: business.owner_id, name: business.name, slug: business.slug, category, description: business.description, aboutContent: business.about_content, galleryUrls: business.gallery_urls ?? [], logoUrl: business.logo_url, coverUrl: business.cover_url, phone: business.phone, email: business.email, address: business.address, mapsUrl: business.maps_url, templateSlug: business.template_slug, languages: business.languages, accentColor: business.accent_color, openingHours: business.opening_hours, social: business.social, seoTitle: business.seo_title, seoDescription: business.seo_description, seoImageUrl: business.seo_image_url, seoIndexingEnabled: business.seo_indexing_enabled, currency: business.currency, timezone: business.timezone, isPublished: business.is_published, isBlocked: business.is_blocked, blockedReason: business.blocked_reason, createdAt: business.created_at, updatedAt: business.updated_at }
   }))
 
   server.registerTool('update_business_profile', {
     title: 'Update business profile',
-    description: 'Update limited public profile fields for a business owned by the connected account. Slugs, templates, publishing, blocking, billing, permissions, and private records cannot be changed through MCP.',
+    description: 'Update the public profile, branding, contact information, gallery, social links, opening hours, SEO fields, languages, template, and theme for a business owned by the connected account. Requires the explicitly approved mcp:business:write scope. Slug, owner, blocked status, billing, roles, and private records are protected.',
     inputSchema: z.object({
       business_id: z.string().uuid(),
       name: z.string().max(120).optional(),
@@ -181,17 +237,54 @@ function createMcpServer(principal: McpPrincipal, req: McpRequest): McpServer {
       address: z.string().max(500).optional(),
       maps_url: z.string().max(500).optional(),
       social: z.record(z.string(), z.string().max(300)).optional(),
-    }),
+      logo_url: z.string().max(1000).optional(),
+      cover_url: z.string().max(1000).optional(),
+      gallery_urls: z.array(z.string().max(1000)).max(20).optional(),
+      accent_color: z.string().max(16).optional(),
+      languages: z.array(z.enum(['en', 'am', 'or'])).min(1).max(3).optional(),
+      opening_hours: z.record(z.string(), z.unknown()).optional(),
+      seo_title: z.string().max(70).optional(),
+      seo_description: z.string().max(160).optional(),
+      seo_image_url: z.string().max(1000).optional(),
+      seo_indexing_enabled: z.boolean().optional(),
+      template_slug: z.string().max(100).optional(),
+    }).strict(),
   }, async ({ business_id, ...input }) => audited(principal, req, 'update_business_profile', business_id, async () => {
-    const business = await requireBusiness(principal, business_id)
-    if (business.owner_id !== principal.userId) throw new McpAuthorizationError('Only the business owner can update profile fields')
-    const validated = validateBusinessProfilePatch(input)
+    const business = await requireBusinessWrite(principal, business_id)
+    const validated = validateBusinessSettingsPatch(input)
     if (!validated.valid) throw new Error(validated.reason)
     const patch: Record<string, unknown> = { ...validated.patch }
     if (patch.social) patch.social = { ...(business.social ?? {}), ...(patch.social as Record<string, unknown>) }
-    const { data, error } = await principal.db.from('businesses').update(patch).eq('id', business_id).eq('owner_id', principal.userId).select('id, name, description, about_content, phone, email, address, maps_url, social, updated_at').single()
+    if (patch.template_slug !== undefined) {
+      const { data: template, error: templateError } = await principal.db.from('templates').select('slug, config').eq('slug', patch.template_slug).eq('is_active', true).maybeSingle()
+      if (templateError || !template) throw new Error('That template is not available.')
+      const { data: category } = business.category_id ? await principal.db.from('business_categories').select('slug').eq('id', business.category_id).maybeSingle() : { data: null }
+      const supported = template.config?.supportedBusinessTypes
+      if (Array.isArray(supported) && category?.slug && !supported.includes(category.slug)) throw new Error('That template does not support this business type.')
+    }
+    if (typeof patch.seo_title === 'string') patch.seo_title_source = patch.seo_title.trim() ? 'owner_customized' : 'automatic'
+    if (typeof patch.seo_description === 'string') patch.seo_description_source = patch.seo_description.trim() ? 'owner_customized' : 'automatic'
+    if (typeof patch.seo_image_url === 'string') patch.seo_image_source = patch.seo_image_url.trim() ? 'owner_customized' : 'automatic'
+    const { data, error } = await principal.db.from('businesses').update(patch).eq('id', business_id).eq('owner_id', principal.userId).select('id, name, description, about_content, phone, email, address, maps_url, social, logo_url, cover_url, gallery_urls, accent_color, languages, opening_hours, template_slug, seo_title, seo_description, seo_image_url, seo_indexing_enabled, updated_at').single()
     if (error || !data) throw new Error('Business profile could not be updated')
     return { business: data, approvalRequired: false }
+  }))
+
+  server.registerTool('set_business_publication', {
+    title: 'Publish or unpublish my website',
+    description: 'Publish or unpublish a business website owned by the connected account. Publishing still requires an active AbroBiz site entitlement and cannot bypass suspension or payment status.',
+    inputSchema: z.object({ business_id: z.string().uuid(), is_published: z.boolean() }).strict(),
+  }, async ({ business_id, is_published }) => audited(principal, req, 'set_business_publication', business_id, async () => {
+    const business = await requireBusinessWrite(principal, business_id)
+    if (is_published) {
+      if (business.is_blocked) throw new McpAuthorizationError('A blocked website cannot be published')
+      const today = new Date().toISOString().slice(0, 10)
+      const { data: subscription, error } = await principal.db.from('subscriptions').select('id').eq('business_id', business_id).in('status', ['trial', 'active']).gte('end_date', today).limit(1).maybeSingle()
+      if (error || !subscription) throw new McpAuthorizationError('An active plan or trial is required before publishing')
+    }
+    const { data, error } = await principal.db.from('businesses').update({ is_published }).eq('id', business_id).eq('owner_id', principal.userId).select('id, name, slug, is_published, updated_at').single()
+    if (error || !data) throw new Error('Website publication status could not be updated')
+    return { business: data }
   }))
 
   server.registerTool('list_products_or_services', {
@@ -207,6 +300,149 @@ function createMcpServer(principal: McpPrincipal, req: McpRequest): McpServer {
     ])
     if (categories.error || items.error) throw new Error('Catalog unavailable')
     return { categories: categories.data ?? [], items: items.data ?? [] }
+  }))
+
+  server.registerTool('create_catalog_category', {
+    title: 'Create a menu or catalog category',
+    description: 'Create a category for a business owned by the connected account. Use this to group menu items, services, or property listings. Requires mcp:business:write.',
+    inputSchema: z.object({ business_id: z.string().uuid(), name: z.string().min(1).max(120), icon: z.string().max(80).optional(), sort_order: z.number().int().min(0).max(10000).optional(), is_hidden: z.boolean().optional(), translations: z.object({ am: z.string().max(120).optional(), or: z.string().max(120).optional() }).strict().optional() }).strict(),
+  }, async ({ business_id, name, icon, sort_order, is_hidden, translations }) => audited(principal, req, 'create_catalog_category', business_id, async () => {
+    await requireBusinessWrite(principal, business_id)
+    if (!validateItemText(name) || !validateItemText(icon) || !validateItemText(translations?.am) || !validateItemText(translations?.or)) throw new Error('Category text contains unsupported characters.')
+    const { data, error } = await principal.db.from('categories').insert({ business_id, name: name.trim(), icon: icon ?? '', sort_order: sort_order ?? 0, is_hidden: is_hidden ?? false, translations: translations ?? {} }).select('id, business_id, name, icon, sort_order, is_hidden, translations').single()
+    if (error || !data) throw new Error('Catalog category could not be created')
+    return { category: data }
+  }))
+
+  server.registerTool('update_catalog_category', {
+    title: 'Update a menu or catalog category',
+    description: 'Edit a category name, translations, visibility, icon, or order. Set is_hidden instead of deleting a category. Requires mcp:business:write.',
+    inputSchema: z.object({ business_id: z.string().uuid(), category_id: z.string().uuid(), name: z.string().min(1).max(120).optional(), icon: z.string().max(80).optional(), sort_order: z.number().int().min(0).max(10000).optional(), is_hidden: z.boolean().optional(), translations: z.object({ am: z.string().max(120).optional(), or: z.string().max(120).optional() }).strict().optional() }).strict(),
+  }, async ({ business_id, category_id, ...input }) => audited(principal, req, 'update_catalog_category', business_id, async () => {
+    await requireOwnedCategory(principal, business_id, category_id)
+    if (Object.keys(input).length === 0) throw new Error('No category changes were provided.')
+    if (!validateItemText(input.name) || !validateItemText(input.icon) || !validateItemText(input.translations?.am) || !validateItemText(input.translations?.or)) throw new Error('Category text contains unsupported characters.')
+    const { data: current, error: readError } = await principal.db.from('categories').select('translations').eq('id', category_id).eq('business_id', business_id).single()
+    if (readError || !current) throw new Error('Category could not be loaded')
+    const patch: Record<string, unknown> = {}
+    if (input.name !== undefined) patch.name = input.name.trim()
+    if (input.icon !== undefined) patch.icon = input.icon
+    if (input.sort_order !== undefined) patch.sort_order = input.sort_order
+    if (input.is_hidden !== undefined) patch.is_hidden = input.is_hidden
+    if (input.translations !== undefined) patch.translations = { ...(current.translations ?? {}), ...input.translations }
+    const { data, error } = await principal.db.from('categories').update(patch).eq('id', category_id).eq('business_id', business_id).select('id, business_id, name, icon, sort_order, is_hidden, translations').single()
+    if (error || !data) throw new Error('Catalog category could not be updated')
+    return { category: data }
+  }))
+
+  server.registerTool('create_catalog_item', {
+    title: 'Create a menu item, service, or product',
+    description: 'Create a catalog entry in an owned business category with localized names, description, price, image and visibility. For apartments/homes, use create_property_listing. Requires mcp:business:write.',
+    inputSchema: z.object({ business_id: z.string().uuid(), category_id: z.string().uuid(), name: z.string().min(1).max(120), description: z.string().max(2000).optional(), am_name: z.string().min(1).max(120).optional(), am_description: z.string().max(2000).optional(), or_name: z.string().min(1).max(120).optional(), or_description: z.string().max(2000).optional(), price: z.number().min(0).max(1_000_000_000).optional(), image_url: z.string().url().max(1000).optional(), is_available: z.boolean().optional(), is_featured: z.boolean().optional(), sort_order: z.number().int().min(0).max(10000).optional() }).strict(),
+  }, async ({ business_id, category_id, name, description, am_name, am_description, or_name, or_description, price, image_url, is_available, is_featured, sort_order }) => audited(principal, req, 'create_catalog_item', business_id, async () => {
+    await requireOwnedCategory(principal, business_id, category_id)
+    if (![name, description, am_name, am_description, or_name, or_description].every(validateItemText)) throw new Error('Catalog text contains unsupported characters.')
+    if (!isHttpsUrl(image_url)) throw new Error('Item image must use HTTPS.')
+    const translations = {
+      en: { name: name.trim(), description: description ?? '' },
+      ...(am_name || am_description ? { am: { name: am_name?.trim() || name.trim(), description: am_description ?? '' } } : {}),
+      ...(or_name || or_description ? { or: { name: or_name?.trim() || name.trim(), description: or_description ?? '' } } : {}),
+    }
+    const { data, error } = await principal.db.from('items').insert({ business_id, category_id, image_url: image_url ?? null, price: price ?? 0, is_available: is_available ?? true, is_featured: is_featured ?? false, sort_order: sort_order ?? 0, translations }).select('id, business_id, category_id, image_url, price, is_available, is_featured, sort_order, translations').single()
+    if (error || !data) throw new Error('Catalog item could not be created')
+    return { item: data }
+  }))
+
+  server.registerTool('create_property_listing', {
+    title: 'Create an apartment or property listing',
+    description: 'Create a sale or rental listing in a category belonging to your real-estate business, including structured apartment details, listing photos, and a video tour URL. Requires mcp:business:write.',
+    inputSchema: z.object({ business_id: z.string().uuid(), category_id: z.string().uuid(), name: z.string().min(1).max(120), description: z.string().max(2000).optional(), price: z.number().min(0).max(1_000_000_000), image_url: z.string().url().max(1000).optional(), is_featured: z.boolean().optional(), sort_order: z.number().int().min(0).max(10000).optional(), property_details: propertyDetailsSchema }).strict(),
+  }, async ({ business_id, category_id, name, description, price, image_url, is_featured, sort_order, property_details }) => audited(principal, req, 'create_property_listing', business_id, async () => {
+    await requireRealEstateBusiness(principal, business_id)
+    await requireOwnedCategory(principal, business_id, category_id)
+    if (!validateItemText(name) || !validateItemText(description)) throw new Error('Property text contains unsupported characters.')
+    if (!isHttpsUrl(image_url)) throw new Error('Property cover image must use HTTPS.')
+    assertPropertyUrls(property_details)
+    const property = { ...property_details, transaction: property_details.transaction ?? 'sale' }
+    const { data, error } = await principal.db.from('items').insert({ business_id, category_id, image_url: image_url ?? property.gallery?.[0] ?? null, price, is_available: true, is_featured: is_featured ?? false, sort_order: sort_order ?? 0, translations: { en: { name: name.trim(), description: description ?? '' }, property } }).select('id, business_id, category_id, image_url, price, is_available, is_featured, sort_order, translations').single()
+    if (error || !data) throw new Error('Property listing could not be created')
+    return { listing: data }
+  }))
+
+  server.registerTool('update_catalog_item', {
+    title: 'Update a menu item, service, or product',
+    description: 'Update an owned catalog item. Set is_available=false to hide it without deleting history. Requires mcp:business:write.',
+    inputSchema: z.object({ business_id: z.string().uuid(), item_id: z.string().uuid(), category_id: z.string().uuid().optional(), name: z.string().min(1).max(120).optional(), description: z.string().max(2000).optional(), am_name: z.string().min(1).max(120).optional(), am_description: z.string().max(2000).optional(), or_name: z.string().min(1).max(120).optional(), or_description: z.string().max(2000).optional(), price: z.number().min(0).max(1_000_000_000).optional(), image_url: z.string().url().max(1000).nullable().optional(), is_available: z.boolean().optional(), is_featured: z.boolean().optional(), sort_order: z.number().int().min(0).max(10000).optional() }).strict(),
+  }, async ({ business_id, item_id, ...input }) => audited(principal, req, 'update_catalog_item', business_id, async () => {
+    await requireBusinessWrite(principal, business_id)
+    if (input.category_id) await requireOwnedCategory(principal, business_id, input.category_id)
+    if (![input.name, input.description, input.am_name, input.am_description, input.or_name, input.or_description].every(validateItemText)) throw new Error('Catalog text contains unsupported characters.')
+    if (input.image_url && !isHttpsUrl(input.image_url)) throw new Error('Item image must use HTTPS.')
+    const { data: existing, error: existingError } = await principal.db.from('items').select('category_id, translations').eq('id', item_id).eq('business_id', business_id).maybeSingle()
+    if (existingError || !existing) throw new McpAuthorizationError('Catalog item is not owned by this business')
+    const translations = { ...(existing.translations ?? {}) } as Record<string, any>
+    for (const [lang, langName, langDescription] of [['en', input.name, input.description], ['am', input.am_name, input.am_description], ['or', input.or_name, input.or_description]] as const) {
+      if (langName !== undefined || langDescription !== undefined) translations[lang] = { ...(translations[lang] ?? {}), ...(langName !== undefined ? { name: langName.trim() } : {}), ...(langDescription !== undefined ? { description: langDescription } : {}) }
+    }
+    const patch: Record<string, unknown> = { ...(input.category_id !== undefined ? { category_id: input.category_id } : {}), ...(input.image_url !== undefined ? { image_url: input.image_url } : {}), ...(input.price !== undefined ? { price: input.price } : {}), ...(input.is_available !== undefined ? { is_available: input.is_available } : {}), ...(input.is_featured !== undefined ? { is_featured: input.is_featured } : {}), ...(input.sort_order !== undefined ? { sort_order: input.sort_order } : {}) }
+    if (input.name !== undefined || input.description !== undefined || input.am_name !== undefined || input.am_description !== undefined || input.or_name !== undefined || input.or_description !== undefined) patch.translations = translations
+    if (!Object.keys(patch).length) throw new Error('No item changes were provided.')
+    const { data, error } = await principal.db.from('items').update(patch).eq('id', item_id).eq('business_id', business_id).select('id, business_id, category_id, image_url, price, is_available, is_featured, sort_order, translations').single()
+    if (error || !data) throw new Error('Catalog item could not be updated')
+    return { item: data }
+  }))
+
+  server.registerTool('update_property_listing', {
+    title: 'Update an apartment or property listing',
+    description: 'Update an owned property listing, structured apartment details, cover photo, or video tour. Requires mcp:business:write.',
+    inputSchema: z.object({ business_id: z.string().uuid(), item_id: z.string().uuid(), category_id: z.string().uuid().optional(), name: z.string().min(1).max(120).optional(), description: z.string().max(2000).optional(), price: z.number().min(0).max(1_000_000_000).optional(), image_url: z.string().url().max(1000).nullable().optional(), is_available: z.boolean().optional(), is_featured: z.boolean().optional(), property_details: propertyDetailsSchema.partial().optional() }).strict(),
+  }, async ({ business_id, item_id, category_id, name, description, price, image_url, is_available, is_featured, property_details }) => audited(principal, req, 'update_property_listing', business_id, async () => {
+    await requireRealEstateBusiness(principal, business_id)
+    if (category_id) await requireOwnedCategory(principal, business_id, category_id)
+    if (!validateItemText(name) || !validateItemText(description)) throw new Error('Property text contains unsupported characters.')
+    if (image_url && !isHttpsUrl(image_url)) throw new Error('Property cover image must use HTTPS.')
+    assertPropertyUrls(property_details)
+    const { data: existing, error: existingError } = await principal.db.from('items').select('translations').eq('id', item_id).eq('business_id', business_id).maybeSingle()
+    if (existingError || !existing || !existing.translations?.property) throw new McpAuthorizationError('Property listing is not owned by this business or is not a property listing')
+    const translations = { ...(existing.translations ?? {}) } as Record<string, any>
+    if (name !== undefined || description !== undefined) translations.en = { ...(translations.en ?? {}), ...(name !== undefined ? { name: name.trim() } : {}), ...(description !== undefined ? { description } : {}) }
+    if (property_details) translations.property = { ...(translations.property ?? {}), ...property_details }
+    const patch: Record<string, unknown> = { ...(category_id !== undefined ? { category_id } : {}), ...(image_url !== undefined ? { image_url } : {}), ...(price !== undefined ? { price } : {}), ...(is_available !== undefined ? { is_available } : {}), ...(is_featured !== undefined ? { is_featured } : {}) }
+    if (name !== undefined || description !== undefined || property_details) patch.translations = translations
+    if (!Object.keys(patch).length) throw new Error('No listing changes were provided.')
+    const { data, error } = await principal.db.from('items').update(patch).eq('id', item_id).eq('business_id', business_id).select('id, business_id, category_id, image_url, price, is_available, is_featured, sort_order, translations').single()
+    if (error || !data) throw new Error('Property listing could not be updated')
+    return { listing: data }
+  }))
+
+  server.registerTool('archive_catalog_item', {
+    title: 'Hide an item or property from the public website',
+    description: 'Set an owned catalog item or property listing unavailable without permanently deleting it. Requires mcp:business:write.',
+    inputSchema: z.object({ business_id: z.string().uuid(), item_id: z.string().uuid() }).strict(),
+  }, async ({ business_id, item_id }) => audited(principal, req, 'archive_catalog_item', business_id, async () => {
+    await requireBusinessWrite(principal, business_id)
+    const { data, error } = await principal.db.from('items').update({ is_available: false }).eq('id', item_id).eq('business_id', business_id).select('id, is_available').maybeSingle()
+    if (error || !data) throw new McpAuthorizationError('Catalog item is not owned by this business')
+    return { item: data, permanentlyDeleted: false }
+  }))
+
+  server.registerTool('upload_business_media', {
+    title: 'Upload an image or video to my business website',
+    description: 'Upload a JPEG, PNG, WebP, MP4 or WebM asset to a business owned by the connected account. Provide exactly one of base64_data (up to 3 MiB) or source_url (HTTPS from a host explicitly allowlisted by AbroBiz). Returns a public URL to attach to branding, gallery, catalog, or property video tour. Rate-limited and content-signature checked; requires mcp:business:write.',
+    inputSchema: z.object({ business_id: z.string().uuid(), media_kind: z.enum(['image', 'video']), base64_data: z.string().max(Math.ceil(MCP_MEDIA_MAX_BYTES * 4 / 3) + 8).optional(), source_url: z.string().url().max(2048).optional() }).strict().refine(input => Boolean(input.base64_data) !== Boolean(input.source_url), 'Provide exactly one media source.'),
+  }, async ({ business_id, media_kind, base64_data, source_url }) => audited(principal, req, 'upload_business_media', business_id, async () => {
+    await requireBusinessWrite(principal, business_id)
+    await consumeMcpMediaRateLimit(principal)
+    const kind = media_kind as McpMediaKind
+    const allowedHosts = (process.env.MCP_MEDIA_ALLOWED_HOSTS ?? '').split(',').map(host => host.trim()).filter(Boolean)
+    const uploaded = base64_data
+      ? decodeMcpMediaBase64(base64_data, kind)
+      : await fetchApprovedMcpMedia(validateMcpMediaSource(source_url as string, allowedHosts), kind)
+    const filePath = `${business_id}/${randomUUID()}.${uploaded.media.extension}`
+    const { error } = await principal.db.storage.from('business-media').upload(filePath, Buffer.from(uploaded.bytes), { contentType: uploaded.media.contentType, cacheControl: '31536000', upsert: false })
+    if (error) throw new Error('Media could not be saved to this business website')
+    const { data } = principal.db.storage.from('business-media').getPublicUrl(filePath)
+    return { publicUrl: data.publicUrl, mediaKind: uploaded.media.kind, contentType: uploaded.media.contentType, sizeBytes: uploaded.bytes.byteLength, path: filePath, attachWith: uploaded.media.kind === 'video' ? 'update_property_listing.property_details.videoUrl' : 'update_catalog_item.image_url or update_business_profile logo/cover/gallery field' }
   }))
 
   server.registerTool('get_marketing_analytics', {

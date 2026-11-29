@@ -17,6 +17,7 @@ const scopeDescriptions: Record<string, string> = {
   'mcp:tools': 'Use AbroBiz MCP tools within your existing account, business, and role permissions.',
   'mcp:read': 'Read the AbroBiz information and business records that your account is already permitted to access.',
   'mcp:drafts:write': 'Create and edit marketing drafts for businesses you own. Drafts are never published or approved automatically.',
+  'mcp:business:write': 'Manage your own business website, catalog, property listings, and approved image/video uploads. Account security, payments, billing, and other businesses remain protected.',
 }
 
 export default function OAuthConsent() {
@@ -126,7 +127,7 @@ export default function OAuthConsent() {
 
           <div style={sectionHead}><ShieldCheck size={17} /> Requested permissions</div>
           <div style={scopeList}>
-            {info.scopes.map(scope => <div key={scope} style={scopeItem}><span style={check}><Check size={14} /></span><div><strong>{scope === 'mcp:drafts:write' ? 'Manage marketing drafts' : 'Read and use authorized AbroBiz tools'}</strong><p>{scopeDescriptions[scope] ?? 'Access is limited to your existing AbroBiz permissions.'}</p></div></div>)}
+            {info.scopes.map(scope => <div key={scope} style={scopeItem}><span style={check}><Check size={14} /></span><div><strong>{scope === 'mcp:drafts:write' ? 'Manage marketing drafts' : scope === 'mcp:business:write' ? 'Manage your business website' : 'Read and use authorized AbroBiz tools'}</strong><p>{scopeDescriptions[scope] ?? 'Access is limited to your existing AbroBiz permissions.'}</p></div></div>)}
           </div>
           <p style={boundary}>AbroBiz still enforces your account role, MFA, and business ownership on every request. This does not grant access to other users’ private data.</p>
           {needsMfa && <div role="note" style={alert}>Administrator MFA is required. <button type="button" onClick={() => navigate('/security/mfa', { state: { from: { pathname: location.pathname, search: location.search } } })} style={textButton}>Set up MFA</button></div>}

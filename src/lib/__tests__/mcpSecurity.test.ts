@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hasMcpPermission, hasMcpScope, isAllowedMcpOrigin, isSalesPerson, isSuperAdmin, isUuid, parseBearerToken, validateBusinessProfilePatch, withMcpTimeout } from '../../../api/_mcp'
+import { hasMcpPermission, hasMcpScope, isAllowedMcpOrigin, isSalesPerson, isSuperAdmin, isUuid, mayWriteOwnedBusiness, parseBearerToken, validateBusinessProfilePatch, validateBusinessSettingsPatch, withMcpTimeout } from '../../../api/_mcp'
 
 describe('AbroBiz MCP security primitives', () => {
   it('accepts only the bounded AbroBiz bearer-token format', () => {
@@ -14,6 +14,8 @@ describe('AbroBiz MCP security primitives', () => {
     expect(hasMcpScope({ scopes: ['mcp:tools'] }, 'mcp:read')).toBe(true)
     expect(hasMcpScope({ scopes: ['mcp:read'] }, 'mcp:drafts:write')).toBe(false)
     expect(hasMcpScope({ scopes: ['mcp:read', 'mcp:drafts:write'] }, 'mcp:drafts:write')).toBe(true)
+    expect(hasMcpScope({ scopes: ['mcp:business:write'] }, 'mcp:read')).toBe(true)
+    expect(hasMcpScope({ scopes: ['mcp:read'] }, 'mcp:business:write')).toBe(false)
   })
 
   it('maps existing roles to least-privilege permissions', () => {
@@ -29,6 +31,14 @@ describe('AbroBiz MCP security primitives', () => {
     expect(isSalesPerson({ role: 'admin', adminRole: 'marketing_admin' })).toBe(false)
     expect(isSuperAdmin({ role: 'super_admin', adminRole: 'super_admin' })).toBe(true)
     expect(isSuperAdmin({ role: 'admin', adminRole: 'sales_person' })).toBe(false)
+  })
+
+  it('requires explicit business-write scope and exact owner identity for mutations', () => {
+    const owner = { userId: 'owner-1', role: 'owner', adminRole: 'none', scopes: ['mcp:read', 'mcp:business:write'] }
+    expect(mayWriteOwnedBusiness(owner, 'owner-1')).toBe(true)
+    expect(mayWriteOwnedBusiness(owner, 'another-owner')).toBe(false)
+    expect(mayWriteOwnedBusiness({ ...owner, scopes: ['mcp:read'] }, 'owner-1')).toBe(false)
+    expect(mayWriteOwnedBusiness({ ...owner, role: 'admin', adminRole: 'sales_person' }, 'owner-1')).toBe(false)
   })
 
   it('validates UUIDs and rejects untrusted origins', () => {
@@ -51,5 +61,12 @@ describe('AbroBiz MCP security primitives', () => {
     expect(validateBusinessProfilePatch({ name: '<script>bad</script>' }).valid).toBe(false)
     expect(validateBusinessProfilePatch({ name: 'Cafe', maps_url: 'javascript:alert(1)' }).valid).toBe(false)
     expect(validateBusinessProfilePatch({ name: 'Cafe', social: { unknown: 'https://example.com' } }).valid).toBe(false)
+  })
+
+  it('validates extended website settings and rejects protected or unsafe fields', () => {
+    expect(validateBusinessSettingsPatch({ name: 'Abro Home', gallery_urls: ['https://cdn.example.test/home.webp'], seo_indexing_enabled: false }).valid).toBe(true)
+    expect(validateBusinessSettingsPatch({ owner_id: 'another-user' }).valid).toBe(false)
+    expect(validateBusinessSettingsPatch({ is_blocked: false }).valid).toBe(false)
+    expect(validateBusinessSettingsPatch({ logo_url: 'javascript:alert(1)' }).valid).toBe(false)
   })
 })

@@ -10,6 +10,6 @@ export default function handler(req: any, res: any) {
     resource: oauthResource(),
     authorization_servers: [appOrigin()],
     bearer_methods_supported: ['header'],
-    scopes_supported: ['mcp:tools', 'mcp:read', 'mcp:drafts:write'],
+    scopes_supported: ['mcp:tools', 'mcp:read', 'mcp:drafts:write', 'mcp:business:write'],
   })
 }
