@@ -38,18 +38,12 @@ export default function AccountSecurity() {
   }
 
   async function loadMcpTokens() {
-    try {
-      const [status, tokens] = await Promise.all([getMcpAccessStatus(), listMcpTokens()])
-      setMcpAccessStatus(status)
-      setMcpTokens(tokens)
-      setMcpError('')
-    } catch {
-      // The panel remains non-blocking while migration 0063 is being rolled
-      // out to a deployment. It never prevents normal account security work.
-      setMcpError('Claude connections are not available until the MCP database migration is applied.')
-    } finally {
-      setMcpLoading(false)
-    }
+    const [statusResult, tokensResult] = await Promise.allSettled([getMcpAccessStatus(), listMcpTokens()])
+    if (statusResult.status === 'fulfilled') setMcpAccessStatus(statusResult.value)
+    else setMcpError('MCP access status is unavailable. Confirm migrations 0063 and 0066 are applied, then retry.')
+    if (tokensResult.status === 'fulfilled') setMcpTokens(tokensResult.value)
+    else if (statusResult.status === 'fulfilled') setMcpError('Your MCP access request is available, but saved Claude connections could not be loaded.')
+    setMcpLoading(false)
   }
 
   async function requestConnectionApproval() {
@@ -63,7 +57,11 @@ export default function AccountSecurity() {
     } finally { setMcpBusy(false) }
   }
 
-  useEffect(() => { void loadIdentities(); void loadMcpTokens() }, [])
+  useEffect(() => {
+    void loadIdentities()
+    void loadMcpTokens()
+    if (window.location.hash === '#mcp') window.setTimeout(() => document.getElementById('claude-mcp-access')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80)
+  }, [])
 
   async function connectGoogle() {
     setError(''); setMessage(''); setBusy(true)
@@ -159,8 +157,8 @@ export default function AccountSecurity() {
           <button type="button" onClick={() => void savePassword()} disabled={busy || needsMfaStepUp || !newPassword || !confirmPassword} style={primary}>{busy ? 'Saving…' : hasEmail ? 'Change password' : 'Enable password sign-in'}</button>
         </div>
 
-        <div style={mcpPanel}>
-          <div style={mcpTitleRow}><span style={mcpIcon}><Bot size={20} /></span><div><h2 style={subheading}>Claude via AbroBiz MCP</h2><p style={copy}>Connect Claude to authorized AbroBiz data and marketing drafts without exposing your Supabase credentials.</p></div></div>
+        <div id="claude-mcp-access" style={{ ...mcpPanel, scrollMarginTop: 18 }}>
+          <div style={mcpTitleRow}><span style={mcpIcon}><Bot size={20} /></span><div><h2 style={subheading}>Claude via AbroBiz MCP</h2><p style={copy}>Request Claude access to manage your own business website, catalog, and—if your business is real estate—property listings and media. Supabase credentials are never shared.</p></div></div>
           <div role="note" style={mcpNotice}>Every non-super-admin account requires explicit super-admin approval before any MCP connection can read data or create tokens. Approval does not expand your existing AbroBiz role permissions.</div>
           {!mcpLoading && mcpAccessStatus && <div role="status" style={mcpAccessCard}>
             <strong>MCP access: {mcpAccessStatus === 'not_requested' ? 'Not requested' : mcpAccessStatus === 'pending' ? 'Pending super-admin review' : mcpAccessStatus[0].toUpperCase() + mcpAccessStatus.slice(1)}</strong>
@@ -168,6 +166,7 @@ export default function AccountSecurity() {
             {mcpAccessStatus === 'pending' && <p style={copy}>Your request is queued. Claude access and token creation stay disabled until it is approved.</p>}
             {mcpApproved && <p style={copy}>Approved. Your account’s existing role and data boundaries still apply.</p>}
           </div>}
+          {!mcpLoading && !mcpAccessStatus && <div role="alert" style={mcpAccessCard}><strong>Access request status could not be loaded</strong><p style={copy}>{mcpError || 'Please retry in a moment.'}</p><button type="button" onClick={() => { setMcpLoading(true); void loadMcpTokens() }} disabled={mcpLoading} style={primary}>Retry</button></div>}
           {mcpApproved && <div style={tokenBox}>
             <strong>Recommended: secure AbroBiz sign-in</strong>
             <p style={copy}>In Claude, add a custom connector with this MCP URL. Choose <strong>Sign in now</strong> and OAuth client <strong>Register automatically</strong>. Claude will open AbroBiz so you can sign in and approve the exact permissions.</p>
@@ -175,7 +174,7 @@ export default function AccountSecurity() {
             <p style={copy}>No bearer header or Supabase project URL is needed. You can revoke Claude’s access from this page at any time.</p>
           </div>
           }
-          {mcpLoading ? <p style={copy}>Loading Claude connections…</p> : mcpError && !mcpTokens.length ? <p role="status" style={mutedError}>{mcpError}</p> : <>
+          {mcpLoading ? <p style={copy}>Loading Claude connections…</p> : mcpError && mcpAccessStatus && !mcpTokens.length ? <p role="status" style={mutedError}>{mcpError}</p> : <>
             <details style={{ marginTop: 18 }}>
               <summary style={{ cursor: 'pointer', color: '#C7B990', fontSize: 13 }}>Advanced: create a manual bearer token (legacy clients)</summary>
               <p style={copy}>{mcpApproved ? 'Use this only for MCP clients that do not support OAuth. Treat the token like a password; it is shown once and can be revoked below.' : 'Manual tokens are locked until a super administrator approves MCP access.'}</p>

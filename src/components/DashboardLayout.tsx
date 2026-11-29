@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  LayoutDashboard, Settings as SettingsIcon, QrCode, CreditCard, LogOut, Menu as MenuIcon, X, Bell, ExternalLink, Mail, CalendarCheck, Lock, ShoppingBag, Star, User, Copy,
+  LayoutDashboard, Settings as SettingsIcon, QrCode, CreditCard, LogOut, Menu as MenuIcon, X, Bell, ExternalLink, Mail, CalendarCheck, Lock, ShoppingBag, Star, User, Copy, Bot,
 } from 'lucide-react'
 import { useAuth } from '../lib/authContext'
 import { supabase } from '../lib/supabaseClient'
@@ -77,6 +77,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
     { to: '/dashboard/messages', label: 'Messages', icon: Mail },
     { to: '/dashboard/billing', label: 'Billing', icon: CreditCard },
     { to: '/dashboard/qr', label: 'QR Code', icon: QrCode },
+    { to: '/security/account#mcp', label: 'Claude MCP', icon: Bot },
     { to: '/dashboard/settings', label: 'Settings', icon: SettingsIcon },
   ]
 
@@ -127,7 +128,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
 
       <nav style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1, minHeight: 0, overflowY: 'auto' }}>
         {navItems.map(item => {
-          const active = location.pathname === item.to
+          const active = location.pathname === item.to.split('#')[0]
           const Icon = item.icon
           return (
             <Link
@@ -214,6 +215,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
     { to: '/dashboard/catalog', label: categoryLabel, icon: CategoryIcon },
     { to: '/dashboard/billing', label: 'Billing', icon: CreditCard },
     { to: '/dashboard/messages', label: 'Messages', icon: Mail },
+    { to: '/security/account#mcp', label: 'Claude', icon: Bot },
   ]
 
   return (
@@ -270,7 +272,8 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
 
       <nav className="dashboard-mobile-bottom-nav" aria-label="Mobile dashboard navigation">
         {mobileNavItems.map(item => {
-          const active = location.pathname === item.to || (item.to !== '/dashboard' && location.pathname.startsWith(`${item.to}/`))
+          const itemPath = item.to.split('#')[0]
+          const active = location.pathname === itemPath || (itemPath !== '/dashboard' && location.pathname.startsWith(`${itemPath}/`))
           const Icon = item.icon
           return (
             <Link
